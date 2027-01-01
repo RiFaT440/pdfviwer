@@ -26,7 +26,7 @@ aside button{display:block;width:100%;text-align:left;margin-bottom:4px;overflow
 </head>
 <body>
 <header>
-  <button id="openBtn">📂 Open</button><input type="file" id="file" accept="application/pdf,.pdf" multiple hidden>
+  <button id="openBtn">📂 Open</button><input type="file" id="file" accept=".pdf,.cbr,.cbz" multiple hidden>
   <span id="name">No file open</span>
   <button id="prev" aria-label="Previous page">◀</button><input id="page" type="number" min="1" value="1" aria-label="Page"><span id="total">/ 0</span><button id="next" aria-label="Next page">▶</button>
   <button id="out" aria-label="Zoom out">−</button><button id="fit">Fit</button><button id="in" aria-label="Zoom in">+</button>
@@ -34,12 +34,13 @@ aside button{display:block;width:100%;text-align:left;margin-bottom:4px;overflow
 </header>
 <main>
   <aside><h4>My files</h4><div id="mine"></div><h4>Library</h4><div id="lib"></div></aside>
-  <div id="view">Open a PDF or drop one anywhere on this page.</div>
+  <div id="view">Open a PDF or comic, or drop one anywhere on this page.</div>
 </main>
 <div id="lock" hidden>
   <b>Enter passcode</b><input type="password" id="pass"><label><input type="checkbox" id="keep" checked> Keep me unlocked</label><button id="unlock">Unlock</button><span id="msg"></span>
 </div>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
 <script>
 // Passcode: put the SHA-256 hash of your passcode here. Empty = no lock.
 const AUTH = { hash: '' };
@@ -51,15 +52,57 @@ const $ = id => document.getElementById(id);
 pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
 let doc, blob, page = 1, zoom = 1, job = 0, task;
 
+// Comics: .cbr is usually RAR, .cbz is ZIP. Wrapped to behave like a pdf.js document.
+const COMIC = /\.cb[rz]$/i, BOOK = /\.(pdf|cb[rz])$/i;
+const RAR = 'https://cdn.jsdelivr.net/npm/node-unrar-js@2.0.2/esm';
+const isImage = n => /\.(jpe?g|png|gif|webp)$/i.test(n) && !n.startsWith('__MACOSX');
+
+async function openComic(data) {
+  const pages = [], sig = new Uint8Array(data, 0, 2);
+  if (sig[0] === 0x50 && sig[1] === 0x4b) { // ZIP (some .cbr files really are)
+    const zip = await JSZip.loadAsync(data);
+    for (const f of Object.values(zip.files))
+      if (!f.dir && isImage(f.name)) pages.push({ name: f.name, get: () => f.async('blob') });
+  } else {
+    const { createExtractorFromData } = await import(RAR + '/index.esm.js/+esm');
+    const wasmBinary = await (await fetch(RAR + '/js/unrar.wasm')).arrayBuffer();
+    const ex = await createExtractorFromData({ wasmBinary, data });
+    for (const f of ex.extract().files)
+      if (f.extraction && isImage(f.fileHeader.name)) {
+        const img = new Blob([f.extraction]);
+        pages.push({ name: f.fileHeader.name, get: async () => img });
+      }
+  }
+  if (!pages.length) throw new Error('no images found inside');
+  pages.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+  return {
+    numPages: pages.length,
+    destroy() {},
+    async getPage(n) {
+      const img = await createImageBitmap(await pages[n - 1].get());
+      return {
+        getViewport: ({ scale }) => ({ width: img.width * scale, height: img.height * scale }),
+        render({ canvasContext, transform, viewport }) {
+          canvasContext.setTransform(...transform);
+          canvasContext.drawImage(img, 0, 0, viewport.width, viewport.height);
+          return { promise: Promise.resolve(), cancel() {} };
+        }
+      };
+    }
+  };
+}
+
 async function open(b, name) {
   try {
-    const d = await pdfjsLib.getDocument({ data: await b.arrayBuffer(), isEvalSupported: false }).promise;
+    const data = await b.arrayBuffer();
+    const d = COMIC.test(name) ? await openComic(data)
+      : await pdfjsLib.getDocument({ data, isEvalSupported: false }).promise;
     if (doc) doc.destroy();
     doc = d; blob = b; page = 1; zoom = 1;
     $('name').textContent = name;
     $('total').textContent = '/ ' + d.numPages;
     render();
-  } catch (e) { alert('Could not open this PDF: ' + e.message); }
+  } catch (e) { alert('Could not open this file: ' + e.message); }
 }
 
 async function render() {
@@ -97,7 +140,7 @@ $('dl').onclick = () => {
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob); a.download = $('name').textContent; a.click();
 };
-$('tab').onclick = () => blob && window.open(URL.createObjectURL(new Blob([blob], { type: 'application/pdf' })));
+$('tab').onclick = () => blob && !COMIC.test($('name').textContent) && window.open(URL.createObjectURL(new Blob([blob], { type: 'application/pdf' })));
 
 function item(box, label, onclick) {
   const b = document.createElement('button');
@@ -121,7 +164,7 @@ async function listMine() {
 }
 
 async function add(files) {
-  const pdfs = [...files].filter(f => /\.pdf$/i.test(f.name));
+  const pdfs = [...files].filter(f => BOOK.test(f.name));
   if (!pdfs.length) return;
   open(pdfs[0], pdfs[0].name);
   try {
@@ -150,8 +193,8 @@ async function library() {
       paths = Object.values(m).filter(Array.isArray).flat().map(f => f.path);
     } catch {}
   }
-  paths = paths.filter(p => p && /\.pdf$/i.test(p) && FOLDERS.includes(p.split('/')[0]));
-  if (!paths.length) $('lib').textContent = 'No PDFs found.';
+  paths = paths.filter(p => p && BOOK.test(p) && FOLDERS.includes(p.split('/')[0]));
+  if (!paths.length) $('lib').textContent = 'No books found.';
   const dirs = {};
   const folder = d => {
     if (dirs[d]) return dirs[d];
