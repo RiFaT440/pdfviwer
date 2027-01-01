@@ -16,6 +16,7 @@ button{cursor:pointer}button:hover{border-color:var(--acc)}
 main{flex:1;display:flex;min-height:0}
 aside{width:230px;overflow:auto;padding:8px;background:var(--card);border-right:1px solid var(--line)}
 aside h4{margin:10px 0 6px}
+summary{cursor:pointer;padding:6px 0;font-weight:600}details details,details>button{margin-left:12px;width:calc(100% - 12px)}
 aside button{display:block;width:100%;text-align:left;margin-bottom:4px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 #view{flex:1;overflow:auto;padding:12px;text-align:center}
 #view canvas{background:#fff;box-shadow:0 2px 10px #0005}
@@ -151,7 +152,17 @@ async function library() {
   }
   paths = paths.filter(p => p && /\.pdf$/i.test(p) && FOLDERS.includes(p.split('/')[0]));
   if (!paths.length) $('lib').textContent = 'No PDFs found.';
-  paths.forEach(p => item($('lib'), p.split('/').pop(), async () => {
+  const dirs = {};
+  const folder = d => {
+    if (dirs[d]) return dirs[d];
+    const parts = d.split('/'), name = parts.pop();
+    const box = document.createElement('details'), title = document.createElement('summary');
+    title.textContent = '📁 ' + name; box.append(title);
+    (parts.length ? folder(parts.join('/')) : $('lib')).append(box);
+    return dirs[d] = box;
+  };
+  paths.sort((a, b) => a.localeCompare(b, 'bn'));
+  paths.forEach(p => item(folder(p.split('/').slice(0, -1).join('/')), p.split('/').pop(), async () => {
     const r = await fetch(p.split('/').map(encodeURIComponent).join('/'));
     if (r.ok) open(await r.blob(), p.split('/').pop()); else alert('File not found: ' + p);
   }));
