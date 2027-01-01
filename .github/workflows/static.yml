@@ -31,6 +31,17 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+      - name: Make book list
+        run: |
+          python3 - <<'PY'
+          import json, os
+          books = [{"path": os.path.join(d, f).replace(os.sep, "/")}
+                   for top in ("pdf", "books")
+                   for d, _, files in os.walk(top)
+                   for f in files if f.lower().endswith((".pdf", ".cbr", ".cbz"))]
+          with open("manifest.json", "w", encoding="utf-8") as out:
+              json.dump({"files": books}, out, ensure_ascii=False)
+          PY
       - name: Setup Pages
         uses: actions/configure-pages@v5
       - name: Upload artifact
